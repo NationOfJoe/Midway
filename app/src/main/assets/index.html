@@ -168,6 +168,28 @@
     <button class="addp" id="addPerson">+ Add person</button>
 
     <div class="card">
+      <label class="lbl">Where to look</label>
+      <div class="seg" role="group" aria-label="Where to look" style="margin-top:0">
+        <button data-where="between" aria-pressed="true">Anywhere between us</button>
+        <button data-where="area" aria-pressed="false">Around a place</button>
+      </div>
+      <div id="meetAreaBox" class="hidden" style="margin-top:12px">
+        <div id="acMeetArea"></div>
+        <div class="saved" id="savedMeetArea"></div>
+        <div class="picked" id="pickedMeetArea"></div>
+        <label class="lbl" for="meetRadius" style="margin-top:10px">Within</label>
+        <select id="meetRadius">
+          <option value="500">500 m</option>
+          <option value="1000">1 km</option>
+          <option value="2000" selected>2 km</option>
+          <option value="3000">3 km</option>
+          <option value="5000">5 km</option>
+          <option value="10000">10 km</option>
+        </select>
+      </div>
+    </div>
+
+    <div class="card">
       <label class="lbl" for="venue">Meet at</label>
       <input id="venue" type="text" placeholder="pub, coffee, ramen, park…" value="pub">
       <div class="chips">
@@ -183,7 +205,17 @@
       </div>
     </div>
 
-    <button class="go" id="goBtn">Find the fair middle</button>
+    <div class="card">
+      <label class="lbl">Best means</label>
+      <div class="seg" role="group" aria-label="How to rank places" style="margin-top:0">
+        <button data-rank="fair" aria-pressed="true">Fair</button>
+        <button data-rank="balanced" aria-pressed="false">Balanced</button>
+        <button data-rank="least" aria-pressed="false">Least travel</button>
+      </div>
+      <div class="extra" id="rankHint"></div>
+    </div>
+
+    <button class="go" id="goBtn">Find a meeting spot</button>
     <div class="status" id="status"></div>
     <div id="results"></div>
     </section>
@@ -375,6 +407,7 @@ const savedLabel = (s) => `${s.label}${s.address ? ' · ' + s.address : ''}`;
 // Every place-picker that shows saved chips: { box id, current location getter, pick handler }
 const savedTargets = () => [
   ...people.map((p) => ({ box: 'saved' + p, loc: () => state[p].loc, pick: (s) => setOrigin(p, { lat: s.lat, lng: s.lng }, savedLabel(s)) })),
+  { box: 'savedMeetArea', loc: () => meet.area?.loc, pick: (s) => setMeetArea({ lat: s.lat, lng: s.lng }, savedLabel(s)) },
   { box: 'savedArea', loc: () => pair.area?.loc, pick: (s) => setPairLoc('area', { lat: s.lat, lng: s.lng }, savedLabel(s)) },
   { box: 'savedAnchor', loc: () => pair.anchor?.loc, pick: (s) => setPairLoc('anchor', { lat: s.lat, lng: s.lng }, savedLabel(s)) },
 ];
@@ -435,7 +468,8 @@ function buildCard(p) {
 function refreshPeopleUI() {
   $('addPerson').classList.toggle('hidden', people.length >= MAX_PEOPLE);
   for (const p of people) $('rm' + p).classList.toggle('hidden', people.length <= MIN_PEOPLE);
-  $('goBtn').textContent = people.length > 2 ? `Find the fair middle for ${people.length}` : 'Find the fair middle';
+  $('goBtn').textContent = (meet.where === 'area' ? 'Find a spot in that area' : 'Find a meeting spot')
+    + (people.length > 2 ? ` for ${people.length}` : '');
 }
 
 function addPerson() {
@@ -443,6 +477,7 @@ function addPerson() {
   if (!p || people.length >= MAX_PEOPLE) return;
   state[p] = newPerson(p);
   people.push(p);
+  lastSearch = null;   // its times are for the old group
   buildCard(p);
   refreshNames(); refreshPeopleUI(); renderSaved(); savePrefs();
   $('name' + p).focus(); $('name' + p).select();
@@ -454,7 +489,7 @@ function removePerson(p) {
   if (state['origin' + p]) { state['origin' + p].map = null; state['origin' + p] = null; }
   $('card' + p).remove();
   state[p] = newPerson(p);
-  $('results').innerHTML = ''; clearMarkers(); setStatus('');
+  $('results').innerHTML = ''; clearMarkers(); setStatus(''); lastSearch = null;
   refreshPeopleUI(); savePrefs(); fitOrigins();
 }
 
@@ -543,7 +578,22 @@ function project(origin) {
 // Lower is better: the longest journey, plus half the gap between the fastest and slowest.
 // With two people this is the longer journey plus half their difference.
 const spread = (ts) => Math.max(...ts) - Math.min(...ts);
-const score = (ts) => Math.max(...ts) + 0.5 * spread(ts);
+const mean = (ts) => ts.reduce((s, t) => s + t, 0) / ts.length;
+const total = (ts) => ts.reduce((s, t) => s + t, 0);
+// Three ways to rank. Example, two people: 60+10 min vs 50+50 min.
+//   fair:     longest journey + half the gap          → 85 vs 50  (picks 50/50)
+//   balanced: average journey + a quarter of the gap  → 47.5 vs 50 (picks 60/10)
+//   least:    average journey (= least total travel)  → 35 vs 50  (picks 60/10)
+const RANKS = {
+  fair: { label: 'fairness', score: (ts) => Math.max(...ts) + 0.5 * spread(ts),
+    hint: 'Everyone travels about the same, even if that means more travel overall.' },
+  balanced: { label: 'balance', score: (ts) => mean(ts) + 0.25 * spread(ts),
+    hint: 'Less travel overall, but nobody ends up with a much longer trip.' },
+  least: { label: 'least total travel', score: (ts) => mean(ts),
+    hint: 'The smallest total travel time, even if one person travels much more.' },
+};
+let rankMode = 'fair';
+const score = (ts, m = rankMode) => RANKS[m].score(ts);
 const fmtMin = (ms) => {
   const m = Math.round(ms / 60000);
   return m < 60 ? `${m} min` : `${Math.floor(m/60)}h ${String(m%60).padStart(2,'0')}m`;
@@ -658,6 +708,88 @@ function groupSpan(locs) {
   return D;
 }
 
+/* ---------- ranking & meeting area ---------- */
+// The last search's places with everyone's times, kept so the ranking can change instantly.
+let lastSearch = null;
+const topFor = (all, m) => [...all].sort((x, y) => score(x.ts, m) - score(y.ts, m)).slice(0, 8);
+const fmtKm = (m) => (m < 1000 ? `${m} m` : `${m / 1000} km`);
+// A box around a circle (place search can only be restricted to a rectangle).
+function circleBox(c, r) {
+  const dLat = r / 110540, dLng = r / (111320 * Math.cos(toRad(c.lat)));
+  return { north: c.lat + dLat, south: c.lat - dLat, east: c.lng + dLng, west: c.lng - dLng };
+}
+
+function showRanking() {
+  if (!lastSearch) return;
+  const ranked = topFor(lastSearch.all, rankMode);
+  clearMarkers();
+  render(ranked);
+  const where = lastSearch.area ? ` within ${fmtKm(meet.radius)} of ${lastSearch.area.label.split(' · ')[0]}` : '';
+  setStatus(`Best ${ranked.length} of ${lastSearch.count} places${where}, ranked by ${RANKS[rankMode].label}.`);
+}
+
+function setRank(m, persist = true) {
+  if (!RANKS[m]) m = 'fair';
+  rankMode = m;
+  document.querySelectorAll('[data-rank]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.rank === m)));
+  $('rankHint').textContent = RANKS[m].hint;
+  if (persist) { saveMeetPrefs(); showRanking(); }
+}
+
+const meet = { where: 'between', area: null, radius: 2000, circle: null, pin: null };
+function saveMeetPrefs() {
+  saveJSON('midway.meet', { rank: rankMode, where: meet.where, area: meet.area, radius: meet.radius });
+}
+function drawMeetArea() {
+  if (meet.circle) { meet.circle.setMap(null); meet.circle = null; }
+  if (meet.pin) { meet.pin.map = null; meet.pin = null; }
+  if (meet.where !== 'area' || !meet.area) return;
+  const onMeet = !$('tabMeet').classList.contains('hidden');
+  meet.circle = new G.Circle({ map: onMeet ? map : null, center: meet.area.loc, radius: meet.radius,
+    strokeColor: '#0f766e', strokeOpacity: 0.8, strokeWeight: 2, fillColor: '#0f766e', fillOpacity: 0.08, clickable: false });
+  const pin = new G.PinElement({ glyphText: '◎', background: '#0f766e', borderColor: '#fff', glyphColor: '#fff', scale: 0.9 });
+  meet.pin = new G.AdvancedMarkerElement({ map: onMeet ? map : null, position: meet.area.loc, content: pin.element || pin, title: meet.area.label });
+}
+function setMeetArea(loc, label, persist = true) {
+  meet.area = { loc, label };
+  const el = $('pickedMeetArea'); el.textContent = '✓ ' + label; el.classList.add('ok');
+  drawMeetArea(); renderSaved();
+  if (persist) {
+    saveMeetPrefs();
+    const b = meet.circle?.getBounds?.(); if (b) map.fitBounds(b, 40);
+  }
+}
+function setWhere(w, persist = true) {
+  meet.where = w === 'area' ? 'area' : 'between';
+  document.querySelectorAll('[data-where]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.where === meet.where)));
+  $('meetAreaBox').classList.toggle('hidden', meet.where !== 'area');
+  drawMeetArea(); refreshPeopleUI();
+  if (persist) saveMeetPrefs();
+}
+function initMeetOptions() {
+  const mp = loadJSON('midway.meet', {});
+  const ac = new G.PlaceAutocompleteElement({});
+  ac.placeholder = 'A neighbourhood, station or address';
+  $('acMeetArea').appendChild(ac);
+  ac.addEventListener('gmp-select', async ({ placePrediction }) => {
+    const place = placePrediction.toPlace();
+    await place.fetchFields({ fields: ['displayName', 'formattedAddress', 'location'] });
+    setMeetArea({ lat: place.location.lat(), lng: place.location.lng() }, place.displayName || place.formattedAddress);
+  });
+  const sel = $('meetRadius');
+  if (mp.radius && [...sel.options].some((o) => Number(o.value) === mp.radius)) sel.value = String(mp.radius);
+  meet.radius = Number(sel.value);
+  sel.addEventListener('change', () => {
+    meet.radius = Number(sel.value); drawMeetArea(); saveMeetPrefs();
+    const b = meet.circle?.getBounds?.(); if (b) map.fitBounds(b, 40);
+  });
+  if (mp.area?.loc && ONLY !== 'Pair') setMeetArea(mp.area.loc, mp.area.label || 'Last used', false);
+  document.querySelectorAll('[data-where]').forEach((b) => b.addEventListener('click', () => setWhere(b.dataset.where)));
+  document.querySelectorAll('[data-rank]').forEach((b) => b.addEventListener('click', () => setRank(b.dataset.rank)));
+  setWhere(mp.where, false);
+  setRank(mp.rank, false);
+}
+
 async function findMiddle() {
   const ps = active();
   const missing = people.filter((p) => !state[p].loc);
@@ -666,79 +798,99 @@ async function findMiddle() {
       : `Pick a starting point for ${missing.map(nameOf).join(', ')} first.`, true);
     return;
   }
+  const area = meet.where === 'area' ? meet.area : null;
+  if (meet.where === 'area' && !area) { setStatus('Pick the place to meet around first.', true); return; }
   const query = $('venue').value.trim() || 'cafe';
   const driving = ps.some((x) => x.mode === 'DRIVING');
   $('goBtn').disabled = true;
-  if (!await allowSearch({ app: 'meet', people: ps.length, driving, traffic: driving && !!departure() }, setStatus)) {
+  const request = { app: 'meet', people: ps.length, area: !!area, driving, traffic: driving && !!departure() };
+  if (!await allowSearch(request, setStatus)) {
     $('goBtn').disabled = false;
     return;
   }
   $('results').innerHTML = '';
   clearMarkers();
+  lastSearch = null;
 
   try {
-    const locs = ps.map((x) => x.loc);
-    const D = groupSpan(locs);
-
-    // Stage 1: probe travel times across the area between everyone.
-    setStatus('Mapping travel times across the area…');
-    const grid = probeGrid(locs);
-    const gT = await Promise.all(ps.map((x) => timesFrom(x, grid)));
-    const scoredGrid = grid
-      .map((p, i) => ({ p, ts: gT.map((t) => t[i]) }))
-      .filter((g) => g.ts.every((t) => t != null))
-      .map((g) => ({ ...g, s: score(g.ts) }))
-      .sort((x, y) => x.s - y.s);
-    if (!scoredGrid.length) throw new Error('No routes found between these places in the chosen modes.');
-
-    // Keep the best 3 hotspots that aren't on top of each other.
-    const minSep = D * 0.12;
-    const hotspots = [];
-    for (const g of scoredGrid) {
-      if (hotspots.every((h) => haversine(h.p, g.p) > minSep)) hotspots.push(g);
-      if (hotspots.length === 3) break;
-    }
-
-    // Stage 2: find real venues around each hotspot.
-    setStatus(`Looking for "${query}" near the fairest spots…`);
-    const radius = Math.min(15000, Math.max(800, D * 0.08));
-    const seen = new Map();
-    const searches = await Promise.all(hotspots.map((h) =>
-      G.Place.searchByText({
+    let venues;
+    if (area) {
+      // Around a chosen place: every match within the radius, no probing needed.
+      const radius = meet.radius;
+      setStatus(`Looking for "${query}" within ${fmtKm(radius)} of ${area.label.split(' · ')[0]}…`);
+      const { places } = await G.Place.searchByText({
         textQuery: query,
         fields: ['id', 'displayName', 'location', 'formattedAddress', 'rating', 'userRatingCount'],
-        locationBias: { center: h.p, radius },
-        maxResultCount: 8,
-      }).catch(() => ({ places: [] }))
-    ));
-    for (const { places } of searches) {
-      for (const pl of places || []) {
-        if (pl.location && !seen.has(pl.id)) seen.set(pl.id, pl);
-      }
-    }
-    const venues = [...seen.values()].slice(0, 24);
-    if (!venues.length) throw new Error(`Couldn't find any "${query}" near the middle. Try a broader type.`);
+        locationRestriction: circleBox(area.loc, radius),
+        maxResultCount: 20,
+      });
+      venues = (places || []).filter((pl) => pl.location &&
+        haversine(area.loc, { lat: pl.location.lat(), lng: pl.location.lng() }) <= radius);
+      if (!venues.length) throw new Error(`No "${query}" within ${fmtKm(radius)} of there. Try a bigger radius or another type.`);
+    } else {
+      const locs = ps.map((x) => x.loc);
+      const D = groupSpan(locs);
 
-    // Stage 3: real journey times to each venue, then rank.
+      // Stage 1: probe travel times across the area between everyone.
+      setStatus('Mapping travel times across the area…');
+      const grid = probeGrid(locs);
+      const gT = await Promise.all(ps.map((x) => timesFrom(x, grid)));
+      const reachable = grid
+        .map((p, i) => ({ p, ts: gT.map((t) => t[i]) }))
+        .filter((g) => g.ts.every((t) => t != null));
+      if (!reachable.length) throw new Error('No routes found between these places in the chosen modes.');
+
+      // Three hotspots, not on top of each other: the best spot for each way of ranking
+      // (so switching ranking later still has good places to choose from), then the fairest.
+      const byRank = (m) => [...reachable].sort((x, y) => score(x.ts, m) - score(y.ts, m));
+      const order = [byRank(rankMode)[0], ...Object.keys(RANKS).map((m) => byRank(m)[0]), ...byRank('fair')];
+      const minSep = D * 0.12;
+      const hotspots = [];
+      for (const g of order) {
+        if (hotspots.every((h) => haversine(h.p, g.p) > minSep)) hotspots.push(g);
+        if (hotspots.length === 3) break;
+      }
+
+      // Stage 2: find real venues around each hotspot.
+      setStatus(`Looking for "${query}" near the best spots…`);
+      const radius = Math.min(15000, Math.max(800, D * 0.08));
+      const seen = new Map();
+      const searches = await Promise.all(hotspots.map((h) =>
+        G.Place.searchByText({
+          textQuery: query,
+          fields: ['id', 'displayName', 'location', 'formattedAddress', 'rating', 'userRatingCount'],
+          locationBias: { center: h.p, radius },
+          maxResultCount: 8,
+        }).catch(() => ({ places: [] }))
+      ));
+      for (const { places } of searches) {
+        for (const pl of places || []) {
+          if (pl.location && !seen.has(pl.id)) seen.set(pl.id, pl);
+        }
+      }
+      venues = [...seen.values()].slice(0, 24);
+      if (!venues.length) throw new Error(`Couldn't find any "${query}" near the middle. Try a broader type.`);
+    }
+
+    // Stage 3: real journey times to each venue.
     setStatus(`Checking journey times to ${venues.length} places…`);
     const dests = venues.map((v) => ({ lat: v.location.lat(), lng: v.location.lng() }));
     const vT = await Promise.all(ps.map((x) => timesFrom(x, dests)));
-    const ranked = venues
+    const all = venues
       .map((v, i) => ({ v, ll: dests[i], ts: vT.map((t) => t[i]) }))
-      .filter((r) => r.ts.every((t) => t != null))
-      .map((r) => ({ ...r, s: score(r.ts) }))
-      .sort((x, y) => x.s - y.s)
-      .slice(0, 8);
-    if (!ranked.length) throw new Error('Found places, but no routes to them for everyone. Try different modes or a time.');
+      .filter((r) => r.ts.every((t) => t != null));
+    if (!all.length) throw new Error('Found places, but no routes to them for everyone. Try different modes or a time.');
 
-    // Stage 4: nearest parking for anyone driving.
+    // Stage 4: nearest parking for anyone driving, for every place that is in the top 8
+    // under any ranking, so switching ranking afterwards needs no new search.
     if (driving) {
       setStatus('Finding parking near each place…');
-      await Promise.all(ranked.map(async (r) => { r.parking = await findParking(r.ll); }));
+      const shown = new Set(Object.keys(RANKS).flatMap((m) => topFor(all, m)));
+      await Promise.all([...shown].map(async (r) => { r.parking = await findParking(r.ll); }));
     }
 
-    render(ranked);
-    setStatus(`Best ${ranked.length} of ${venues.length} places, ranked by fairness.`);
+    lastSearch = { all, count: venues.length, area };
+    showRanking();
   } catch (e) {
     console.error(e);
     setStatus(e.message || 'Something went wrong. Check the console for details.', true);
@@ -778,11 +930,13 @@ function render(ranked) {
       `<span><span class="dot ${p.toLowerCase()}">${esc(initial(p))}</span>${esc(nameOf(p))}: ${fmtMin(r.ts[k])} ${state[p].mode === 'TRANSIT' ? 'by transit' : 'by car'}</span>`).join('');
     const gapTxt = diff < 60000 ? 'Dead even'
       : people.length === 2 ? `${fmtMin(diff)} difference` : `${fmtMin(diff)} between quickest and longest`;
+    const area = lastSearch?.area;
+    const fromArea = area ? ` · ${fmtKm(Math.round(haversine(area.loc, r.ll) / 100) * 100)} from ${esc(area.label.split(' · ')[0])}` : '';
     el.innerHTML = `
       <div class="name"><span class="rank">#${i + 1}</span>${esc(r.v.displayName)}</div>
-      <div class="addr">${esc(r.v.formattedAddress)}${r.v.rating ? ` · ★ ${r.v.rating} (${r.v.userRatingCount ?? 0})` : ''}</div>
+      <div class="addr">${esc(r.v.formattedAddress)}${r.v.rating ? ` · ★ ${r.v.rating} (${r.v.userRatingCount ?? 0})` : ''}${fromArea}</div>
       <div class="times">${times}</div>
-      <div class="gap ${diff < 5 * 60000 ? 'fair' : ''}">${gapTxt}</div>
+      <div class="gap ${diff < 5 * 60000 ? 'fair' : ''}">${gapTxt} · ${fmtMin(total(r.ts))} travel in total</div>
       ${parkingLine(r)}
       <div class="dirs" style="flex-wrap:wrap">
         ${people.map((p) => `<a href="${dirLink(state[p], r)}" target="_blank" rel="noopener">${esc(nameOf(p))}'s directions</a>`).join('')}
@@ -1148,6 +1302,8 @@ function setTab(t) {
   const meetOn = t === 'Meet';
   markers.forEach((m) => (m.map = meetOn ? map : null));
   for (const p of people) if (state['origin' + p]) state['origin' + p].map = meetOn ? map : null;
+  if (meet.circle) meet.circle.setMap(meetOn ? map : null);
+  if (meet.pin) meet.pin.map = meetOn ? map : null;
   if (parkMarker) parkMarker.map = meetOn ? map : null;
   pair.markers.forEach((m) => (m.map = meetOn ? null : map));
   pair.lines.forEach((l) => l.setMap(meetOn ? null : map));
@@ -1269,7 +1425,7 @@ function initSettings() {
 /* ---------- init ---------- */
 async function initApp() {
   $('appScreen').classList.remove('hidden');
-  const [{ Map, InfoWindow, Polyline }, places, marker, routes, core] = await Promise.all([
+  const [{ Map, InfoWindow, Polyline, Circle }, places, marker, routes, core] = await Promise.all([
     google.maps.importLibrary('maps'),
     google.maps.importLibrary('places'),
     google.maps.importLibrary('marker'),
@@ -1284,7 +1440,7 @@ async function initApp() {
     RouteMatrix: routes.RouteMatrix,
     LatLngBounds: core.LatLngBounds,
     RankDistance: places.SearchNearbyRankPreference?.DISTANCE ?? 'DISTANCE',
-    Polyline,
+    Polyline, Circle,
   };
 
   map = new Map($('map'), {
@@ -1307,6 +1463,7 @@ async function initApp() {
     buildCard(p);
   }
   $('addPerson').addEventListener('click', addPerson);
+  initMeetOptions();
   refreshPeopleUI();
   refreshNames();
   renderSaved();

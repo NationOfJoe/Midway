@@ -3,7 +3,9 @@
 Native Android shell (Kotlin) around the Midway web app in `app/src/main/assets/index.html`.
 
 - Meet halfway, Nearby pair and Settings all run from the bundled page.
-- Meet halfway finds a fair spot for 2 to 5 people.
+- Meet halfway finds a spot for 2 to 5 people, ranked by Fair (similar journeys), Least travel
+  (smallest total) or Balanced (in between). Switching the ranking re-sorts the results without a new search.
+- It can look anywhere between everyone, or only within 500 m to 10 km of a chosen place.
 - "Use my location" asks for Android's location permission.
 - Directions links open in the Google Maps app.
 - Saved places, names and your API key stay on the phone (WebView storage).
@@ -59,8 +61,8 @@ in `private/midway-usage.json`, two folders above the script. A key the visitor 
 Settings always takes priority and is not counted. Keep the key itself out of this repo.
 
 Per search, at most: Midway 39 journey-time elements per person (2–5 people, so 78–195)
-and 3 place searches (plus 8 parking
-searches when someone drives); Nearby Pair 9 place searches and 80 walking elements
+and 3 place searches, or 20 elements per person and 1 place search when looking around a
+chosen place (plus up to 24 parking searches when someone drives); Nearby Pair 9 place searches and 80 walking elements
 ("Find both"), or 1 search and 20 elements ("I have a place").
 
 ## Updating the web app

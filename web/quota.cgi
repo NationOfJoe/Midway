@@ -44,10 +44,18 @@ def cost(req):
             people = min(5, max(2, int(req.get('people') or 2)))
         except (TypeError, ValueError):
             people = 2
-        c = {'routesPro' if req.get('traffic') else 'routes': 39 * people,  # people x (15 probes + 24 venues)
-             'placesEnterprise': 3}                                   # 3 venue searches with ratings
+        routes = 'routesPro' if req.get('traffic') else 'routes'
+        if req.get('area'):
+            # Around a chosen place: 1 venue search (up to 20 places), no probe grid.
+            c = {routes: 20 * people, 'placesEnterprise': 1}
+            venues = 20
+        else:
+            c = {routes: 39 * people,        # people x (15 probes + 24 venues)
+                 'placesEnterprise': 3}      # 3 venue searches with ratings
+            venues = 24
         if req.get('driving'):
-            c['placesPro'] = 8                                        # parking near each of 8 results
+            # Parking near every place in the top 8 under any of the three rankings.
+            c['placesPro'] = venues
         return c
     if app == 'pair':
         if req.get('mode') == 'anchor':
